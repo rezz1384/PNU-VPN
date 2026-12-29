@@ -1,68 +1,31 @@
 
-
-name: Build PNU VPN APK
+name: Build PNU VPN with real V2Ray engine
 
 on:
   workflow_dispatch:
   push:
-    paths:
-      - '**.zip'
-      - '.github/workflows/main.yml'
+    branches: [main, master]
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  build-real-engine:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+      - name: Checkout PNU project
         uses: actions/checkout@v4
 
-      - name: Extract project ZIP
-        shell: bash
-        run: |
-          set -e
-          mkdir -p extracted
-          shopt -s nullglob
-          zips=(*.zip)
-
-          if [ ${#zips[@]} -eq 0 ]; then
-            echo "::error::No ZIP file found in repository root."
-            exit 1
-          fi
-
-          for file in "${zips[@]}"; do
-            echo "Extracting: $file"
-            unzip -oq "$file" -d extracted
-          done
-
-      - name: Locate Android project
-        id: locate
-        shell: bash
-        run: |
-          set -e
-
-          PROJECT_DIR="$(find "$GITHUB_WORKSPACE/extracted" \
-            -type f \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -print -quit | xargs -r dirname)"
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Could not find settings.gradle or settings.gradle.kts."
-            echo "Extracted files:"
-            find extracted -maxdepth 4 -type f | head -100
-            exit 1
-          fi
-
-          if [ ! -d "$PROJECT_DIR/app" ]; then
-            echo "::error::Android app module not found in $PROJECT_DIR"
-            find "$PROJECT_DIR" -maxdepth 3 -type f | head -100
-            exit 1
-          fi
-
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Found project: $PROJECT_DIR"
+      - name: Checkout V2RayNG engine
+        uses: actions/checkout@v4
+        with:
+          repository: 2dust/v2rayNG
+          ref: master
+          path: .engine/v2rayNG
+          fetch-depth: 1
+          submodules: recursive
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -70,27 +33,38 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Build debug APK
-        working-directory: ${{ steps.locate.outputs.project_dir }}
-        shell: bash
+      - name: Verify VPN engine
+        run: python3 scripts/verify_real_engine.py .engine/v2rayNG
+
+      - name: Apply PNU branding
         run: |
-          set -e
+          python3 scripts/brand_upstream.py \
+            --upstream .engine/v2rayNG \
+            --branding branding \
+            --application-id ir.pnuvpn.app \
+            --app-name "PNU VPN"
 
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug
-          else
-            gradle assembleDebug
-          fi
+      - name: Build APK
+        working-directory: .engine/v2rayNG
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace clean assembleDebug
+
+      - name: Collect APK
+        if: success()
+        run: |
+          python3 scripts/collect_apk.py \
+            .engine/v2rayNG/app/build/outputs/apk \
+            dist \
+            --upstream .engine/v2rayNG
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PNU-VPN-APK
-          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
+          name: PNU-VPN-real-engine
+          path: dist/*
           if-no-files-found: error
+          retention-days: 7
